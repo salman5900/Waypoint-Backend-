@@ -1,10 +1,15 @@
 from rest_framework import serializers
+from django.contrib.auth.password_validation import validate_password
 
 
 class RegisterRequestSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150, required=True, trim_whitespace=True)
     email = serializers.EmailField(required=True)
     password = serializers.CharField(write_only=True, min_length=8, required=True)
+
+    def validate_password(self, value):
+        validate_password(value)
+        return value
 
 
 class LoginRequestSerializer(serializers.Serializer):

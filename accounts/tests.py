@@ -8,7 +8,6 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from accounts.models import EmailOTP
-from accounts.services import request_email_otp
 
 User = get_user_model()
 
@@ -36,11 +35,11 @@ class ClassicAuthTests(APITestCase):
         self.assertTrue(User.objects.filter(email="john@example.com").exists())
 
     def test_register_duplicate_email(self):
-        User.objects.create_user(username="first_user", email="test@example.com", password="password123")
+        User.objects.create_user(username="first_user", email="test@example.com", password="Password123!")
         payload = {
             "username": "second_user",
             "email": "test@example.com",
-            "password": "password123",
+            "password": "Password123!",
         }
         response = self.client.post(self.register_url, payload, format='json')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -48,16 +47,27 @@ class ClassicAuthTests(APITestCase):
         self.assertEqual(response.data["error"]["code"], "USER_ALREADY_EXISTS")
 
     def test_register_duplicate_username(self):
-        User.objects.create_user(username="wanderer", email="user1@example.com", password="password123")
+        User.objects.create_user(username="wanderer", email="user1@example.com", password="Password123!")
         payload = {
             "username": "wanderer",
             "email": "user2@example.com",
-            "password": "password123",
+            "password": "Password123!",
         }
         response = self.client.post(self.register_url, payload, format='json')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertFalse(response.data["success"])
         self.assertEqual(response.data["error"]["code"], "USER_ALREADY_EXISTS")
+
+    def test_register_common_password_rejected(self):
+        payload = {
+            "username": "common_pass_user",
+            "email": "common@example.com",
+            "password": "password123",
+        }
+        response = self.client.post(self.register_url, payload, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(response.data["success"])
+        self.assertEqual(response.data["error"]["code"], "VALIDATION_ERROR")
 
     def test_register_password_too_short(self):
         payload = {

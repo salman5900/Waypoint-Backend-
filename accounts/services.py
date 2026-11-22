@@ -25,7 +25,6 @@ from .selectors import (
     user_exists_by_email,
     user_exists_by_username,
     get_latest_otp,
-    get_latest_active_otp,
 )
 
 User = get_user_model()
@@ -152,67 +151,74 @@ def request_email_otp(email: str) -> Dict[str, Any]:
 
 def verify_email_otp(email: str, code: str) -> Dict[str, Any]:
     """
-    Validates the supplied OTP against the hashed code.
-    If valid, atomically gets or creates the user, marks the OTP as used,
+    Validates the supplied OTP against the hashed code with row-level locking.
+    If valid, atomically retrieves or creates the user, marks the OTP as used,
     and returns JWT credentials.
     """
     clean_email = email.strip().lower()
     clean_code = str(code).strip()
 
-    otp = get_latest_otp(clean_email)
+    with transaction.atomic():
+        otp = EmailOTP.objects.select_for_update().filter(
+            email__iexact=clean_email
+        ).order_by('-created_at').first()
 
-    if not otp:
-        raise OTPNotFoundError("No active OTP request found for this email. Please request a new code.")
+        if not otp:
+            raise OTPNotFoundError("No active OTP request found for this email. Please request a new code.")
 
-    if otp.is_used:
-        if otp.attempts >= MAX_OTP_ATTEMPTS:
-            raise OTPMaxAttemptsError("Maximum verification attempts exceeded. Please request a new OTP.")
-        raise OTPNotFoundError("This OTP has already been used. Please request a new code.")
+        if otp.is_used:
+            if otp.attempts >= MAX_OTP_ATTEMPTS:
+                raise OTPMaxAttemptsError("Maximum verification attempts exceeded. Please request a new OTP.")
+            raise OTPNotFoundError("This OTP has already been used. Please request a new code.")
 
-    if otp.attempts >= MAX_OTP_ATTEMPTS:
-        otp.is_used = True
-        otp.save(update_fields=['is_used'])
-        raise OTPMaxAttemptsError("Maximum verification attempts exceeded. Please request a new OTP.")
-
-    if otp.is_expired():
-        otp.is_used = True
-        otp.save(update_fields=['is_used'])
-        raise OTPExpiredError("OTP code has expired. Please request a new code.")
-
-    if not check_password(clean_code, otp.code_hash):
-        otp.attempts += 1
         if otp.attempts >= MAX_OTP_ATTEMPTS:
             otp.is_used = True
-            otp.save(update_fields=['attempts', 'is_used'])
+            otp.save(update_fields=['is_used'])
             raise OTPMaxAttemptsError("Maximum verification attempts exceeded. Please request a new OTP.")
-        otp.save(update_fields=['attempts'])
-        remaining = MAX_OTP_ATTEMPTS - otp.attempts
-        raise InvalidOTPError(f"Invalid verification code. {remaining} attempt(s) remaining.")
 
-    # OTP is valid: consume it atomically and retrieve/create the user
-    with transaction.atomic():
-        otp.is_used = True
-        otp.save(update_fields=['is_used'])
+        if otp.is_expired():
+            otp.is_used = True
+            otp.save(update_fields=['is_used'])
+            raise OTPExpiredError("OTP code has expired. Please request a new code.")
 
-        user = get_user_by_email(clean_email)
-        is_new_user = False
+        error_to_raise = None
+        if not check_password(clean_code, otp.code_hash):
+            otp.attempts += 1
+            if otp.attempts >= MAX_OTP_ATTEMPTS:
+                otp.is_used = True
+                otp.save(update_fields=['attempts', 'is_used'])
+                error_to_raise = OTPMaxAttemptsError("Maximum verification attempts exceeded. Please request a new OTP.")
+            else:
+                otp.save(update_fields=['attempts'])
+                remaining = MAX_OTP_ATTEMPTS - otp.attempts
+                error_to_raise = InvalidOTPError(f"Invalid verification code. {remaining} attempt(s) remaining.")
+        else:
+            # OTP is valid: consume it atomically and retrieve/create the user
+            otp.is_used = True
+            otp.save(update_fields=['is_used'])
 
-        if not user:
-            # Auto-generate a clean username from email prefix + 4-char hex
-            prefix = clean_email.split('@')[0]
-            clean_prefix = re.sub(r'[^a-zA-Z0-9_]', '', prefix)[:20] or "traveler"
-            username = f"{clean_prefix}_{secrets.token_hex(2)}"
+            user = get_user_by_email(clean_email)
+            is_new_user = False
 
-            while user_exists_by_username(username):
+            if not user:
+                # Auto-generate a clean username from email prefix + 4-char hex
+                prefix = clean_email.split('@')[0]
+                clean_prefix = re.sub(r'[^a-zA-Z0-9_]', '', prefix)[:20] or "traveler"
                 username = f"{clean_prefix}_{secrets.token_hex(2)}"
 
-            user = User.objects.create_user(
-                username=username,
-                email=clean_email,
-            )
-            user.set_unusable_password()
-            user.save()
-            is_new_user = True
+                while user_exists_by_username(username):
+                    username = f"{clean_prefix}_{secrets.token_hex(2)}"
+
+                user = User(
+                    username=username,
+                    email=clean_email,
+                )
+                user.set_unusable_password()
+                user.save()
+                is_new_user = True
+
+    if error_to_raise:
+        raise error_to_raise
 
     tokens = generate_tokens_for_user(user)
 

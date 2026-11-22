@@ -3,8 +3,9 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework import status
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
+from core.permissions import IsTripOwner
 from core.responses import success_response
-from core.exceptions import TripNotFoundError, PermissionDeniedError
+from core.exceptions import TripNotFoundError
 from .serializers import (
     TripGenerateRequestSerializer,
     TripPlanSerializer,
@@ -67,23 +68,21 @@ class TripListView(APIView):
 
 
 class TripDetailView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsTripOwner]
 
     def get(self, request, pk: int):
         trip = selectors.get_trip_by_id(pk)
         if not trip:
             raise TripNotFoundError(f"Trip with ID {pk} does not exist.")
 
-        if trip.user_id is not None:
-            if not request.user or not request.user.is_authenticated or request.user.id != trip.user_id:
-                raise PermissionDeniedError("You do not have permission to view this trip.")
+        self.check_object_permissions(request, trip)
 
         serializer = TripPlanSerializer(trip)
         return success_response(data=serializer.data, status_code=status.HTTP_200_OK)
 
 
 class TripEmailRoadmapView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsTripOwner]
 
     def post(self, request, pk: int):
         serializer = EmailRoadmapRequestSerializer(data=request.data)
@@ -96,14 +95,11 @@ class TripEmailRoadmapView(APIView):
             else:
                 raise DRFValidationError({"email": "Recipient email address must be provided."})
 
-        # Verify access permission if owned by a specific user
         trip = selectors.get_trip_by_id(pk)
         if not trip:
             raise TripNotFoundError(f"Trip with ID {pk} does not exist.")
 
-        if trip.user_id is not None:
-            if not request.user or not request.user.is_authenticated or request.user.id != trip.user_id:
-                raise PermissionDeniedError("You do not have permission to email this trip.")
+        self.check_object_permissions(request, trip)
 
         result = services.send_trip_roadmap_email(
             trip_id=pk,

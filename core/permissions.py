@@ -9,7 +9,7 @@ class IsTripOwner(permissions.BasePermission):
 
     def has_object_permission(self, request, view, obj):
         # Unauthenticated/guest trips are accessible
-        if obj.user is None:
+        if obj.user_id is None:
             return True
-        # If user is attached, must be the owner
-        return request.user and request.user.is_authenticated and obj.user_id == request.user.id
+        # If user is attached, must be authenticated owner
+        return bool(request.user and request.user.is_authenticated and obj.user_id == request.user.id)

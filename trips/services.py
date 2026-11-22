@@ -500,9 +500,6 @@ def generate_trip_itinerary(
         raise AIServiceError(f"AI travel concierge service encountered an error: {exc}")
 
 
-# Maintain backward compatibility alias
-call_gemini_api = generate_trip_itinerary
-
 
 def generate_trip_plan(
     origin: str,
