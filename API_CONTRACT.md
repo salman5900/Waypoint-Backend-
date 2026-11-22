@@ -47,6 +47,7 @@ All API endpoints strictly return a predictable JSON envelope.
 | `AUTHENTICATION_FAILED` | 401 | Invalid username/email or password, or expired/malformed JWT. |
 | `PERMISSION_DENIED` | 403 | Authenticated user is not permitted to view or email the requested trip. |
 | `TRIP_NOT_FOUND` | 404 | The requested trip ID does not exist in the database. |
+| `RATE_LIMIT_EXCEEDED` | 429 | Request throttled due to exceeding rate limits. The `Retry-After` header indicates cooldown duration. |
 | `AI_SERVICE_ERROR` | 502 | Upstream AI concierge rate limit or model capacity error. Frontend should retry or inform user. |
 | `METHOD_NOT_ALLOWED` | 405 | HTTP method (e.g. PUT/DELETE) not supported on this endpoint. |
 | `INTERNAL_SERVER_ERROR` | 500 | Unexpected server error. |
@@ -179,6 +180,35 @@ Validates the 6-digit OTP code. If the user does not exist, it automatically cre
         "username": "dan_95a1",
         "email": "dan@example.com"
       }
+    }
+  }
+  ```
+
+---
+
+#### `POST /api/auth/token/refresh/`
+Refreshes an expired access token using a valid refresh token. Rotates the refresh token and automatically blacklists the old refresh token to prevent replay attacks.
+
+- **Request Body:**
+  ```json
+  {
+    "refresh": "eyJhbGciOi..."
+  }
+  ```
+- **Success Response (`200 OK`):**
+  ```json
+  {
+    "access": "eyJhbGciOi...",
+    "refresh": "eyJhbGciOi..."
+  }
+  ```
+- **Error Response (`401 Unauthorized`):**
+  ```json
+  {
+    "success": false,
+    "error": {
+      "code": "AUTHENTICATION_FAILED",
+      "message": "Token is blacklisted"
     }
   }
   ```

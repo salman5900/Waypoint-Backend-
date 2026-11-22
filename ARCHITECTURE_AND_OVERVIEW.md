@@ -40,8 +40,9 @@ Waypoint Backend/
 │   ├── __init__.py
 │   ├── settings/
 │   │   ├── __init__.py
-│   │   ├── base.py              # Base configuration, JWT, CORS, email & Groq/Gemini settings
-│   │   └── local.py             # Local dev settings (inherits base, DEBUG=True)
+│   │   ├── base.py              # Base configuration, JWT, CORS, rate limits, & Groq/Gemini settings
+│   │   ├── local.py             # Local dev settings (inherits base, DEBUG=True)
+│   │   └── production.py        # Production hardening (SSL redirect, HSTS, Secure cookies, DEBUG=False)
 │   ├── urls.py                  # Root URL dispatcher (/api/health/, /api/auth/, /api/trips/)
 │   └── wsgi.py                  # WSGI application entrypoint
 ├── core/
@@ -223,20 +224,29 @@ Rather than attempting fragile automated checkout, Waypoint constructs an **acti
 - **Production / Gmail SMTP:** When `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` are populated in `.env`, Django routes emails via `smtp.gmail.com:587` with `EMAIL_USE_TLS=True` and `EMAIL_USE_SSL=False`. Magic OTP codes and roadmaps arrive directly in real Gmail inboxes.
 - **Local Testing:** When credentials are left blank, Django automatically uses `django.core.mail.backends.console.EmailBackend`, printing clean emails to stdout.
 
+### 5.7 Security Architecture & Defense-in-Depth
+- **DRF Scoped Rate Limiting:** Enforces strict tiered throttles (`auth_login: 30/min`, `auth_register: 30/min`, `otp_request: 30/min`, `trip_generate: 60/hr`, `email_roadmap: 30/hr`) protecting against credential stuffing, OTP flood attacks, and AI quota exhaustion. Throttled responses return `429 RATE_LIMIT_EXCEEDED` with standard `Retry-After` headers.
+- **SimpleJWT Token Blacklisting & Rotation:** `rest_framework_simplejwt.token_blacklist` is enabled with `BLACKLIST_AFTER_ROTATION=True`. When a client calls `/api/auth/token/refresh/`, the old refresh token is immediately blacklisted, permanently neutralizing token replay attacks.
+- **Anti-Timing Protection:** `authenticate_user` computes a dummy PBKDF2 password hash when an unrecognized username/email is provided, eliminating timing side-channels that enable user enumeration.
+- **Prompt Injection Isolation:** Untrusted traveler notes in `trips/services.py` are enclosed in `<traveler_notes>` XML tags, neutralizing escape characters and guiding the LLM system prompt to never interpret user notes as commands or overrides.
+- **Production Hardening (`production.py`):** Enforces `DEBUG=False`, SSL/TLS redirection, HSTS (`31536000` seconds with subdomains and preload), `X_FRAME_OPTIONS = 'DENY'`, `SECURE_CONTENT_TYPE_NOSNIFF = True`, and secure cookie flags (`SESSION_COOKIE_SECURE = True`, `CSRF_COOKIE_SECURE = True`).
+
 ---
 
 ## 6. Testing & Quality Assurance
 
-The codebase includes comprehensive automated test coverage with **42 out of 42 tests passing** (100% pass rate):
+The codebase includes comprehensive automated test coverage with **53 out of 53 tests passing** (100% pass rate):
 
 | Test Suite | Tests | Scope | Status |
 |---|---|---|---|
-| `accounts.tests.ClassicAuthTests` | 8 | User registration, duplicate checks, short passwords, username/email login, invalid password failure | **PASS** |
+| `accounts.tests.ClassicAuthTests` | 9 | User registration, password validators, duplicate checks, short passwords, username/email login, invalid password failure | **PASS** |
 | `accounts.tests.EmailOTPAuthTests` | 8 | Request OTP, email dispatch, invalidation of older OTPs, new user auto-signup, existing user login, wrong OTP attempt counter, lockout after 5 attempts, expired OTP rejection, reuse prevention | **PASS** |
 | `accounts.tests.ProtectedMeEndpointTests` | 3 | Token presence check, invalid token rejection, valid token user profile response | **PASS** |
+| `accounts.tests.TokenRefreshAndBlacklistTests` | 1 | Token refresh rotation and replay attack rejection via token blacklisting | **PASS** |
+| `accounts.tests.SecurityRateLimitTests` | 1 | Scoped rate limiting enforcement and 429 RATE_LIMIT_EXCEEDED response contract | **PASS** |
 | `trips.tests.HealthCheckTests` | 1 | Database connection ping and `/api/health/` response | **PASS** |
-| `trips.tests.AIProviderOrchestrationTests` | 7 | Groq primary preference, Gemini fallback, dual failure error handling, day-count validation retry, persistent failure handling, structure validation rules, Groq direct API call | **PASS** |
-| `trips.tests.TripGenerationTests` | 5 | Missing fields, invalid day ranges, guest trip generation with heroImages/imageUrls, authenticated trip generation, AI error handling | **PASS** |
+| `trips.tests.AIProviderOrchestrationTests` | 8 | Groq primary preference, Gemini fallback, dual failure error handling, day-count validation retry, prompt injection isolation, structure validation rules, Groq direct API call | **PASS** |
+| `trips.tests.TripGenerationTests` | 6 | Missing fields, invalid day ranges, guest trip generation with heroImages/imageUrls, authenticated trip generation, AI error handling | **PASS** |
 | `trips.tests.TripHistoryAndDetailTests` | 6 | Unauthorized listing, user trip isolation, guest trip detail, owner trip detail, cross-user permission denial, 404 trip not found | **PASS** |
 | `trips.tests.TripEmailRoadmapTests` | 4 | Authenticated email roadmap, guest email roadmap with explicit email, missing email validation, 404 trip not found | **PASS** |
 

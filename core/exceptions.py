@@ -10,6 +10,7 @@ from rest_framework.exceptions import (
     PermissionDenied as DRFPermissionDenied,
     NotFound as DRFNotFound,
     MethodNotAllowed as DRFMethodNotAllowed,
+    Throttled as DRFThrottled,
 )
 from django.http import Http404
 
@@ -156,6 +157,10 @@ def custom_exception_handler(exc, context):
             method = req.method if req else "Request"
             message = f"Method '{method}' not allowed."
 
+        elif isinstance(exc, DRFThrottled):
+            code = "RATE_LIMIT_EXCEEDED"
+            message = str(response.data.get("detail", "Request was throttled."))
+
         elif isinstance(exc, APIException):
             code = getattr(exc, "default_code", "API_ERROR").upper()
             if isinstance(response.data, dict) and "detail" in response.data:
@@ -168,13 +173,17 @@ def custom_exception_handler(exc, context):
         if details is not None and not (isinstance(details, dict) and list(details.keys()) == ["detail"]):
             error_payload["details"] = details
 
-        return Response(
+        res = Response(
             {
                 "success": False,
                 "error": error_payload,
             },
             status=response.status_code,
         )
+        if hasattr(response, "headers"):
+            for header, val in response.headers.items():
+                res[header] = val
+        return res
 
     # 3. Unhandled Python Exceptions (500)
     logger.exception("Unhandled server exception occurred: %s", exc)

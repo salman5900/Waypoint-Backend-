@@ -30,6 +30,7 @@ class HealthCheckView(APIView):
 
 class TripGenerateView(APIView):
     permission_classes = [AllowAny]
+    throttle_scope = "trip_generate"
 
     def post(self, request):
         serializer = TripGenerateRequestSerializer(data=request.data)
@@ -83,6 +84,7 @@ class TripDetailView(APIView):
 
 class TripEmailRoadmapView(APIView):
     permission_classes = [IsTripOwner]
+    throttle_scope = "email_roadmap"
 
     def post(self, request, pk: int):
         serializer = EmailRoadmapRequestSerializer(data=request.data)

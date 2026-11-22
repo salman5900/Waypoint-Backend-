@@ -15,6 +15,7 @@ from . import services
 
 class RegisterView(APIView):
     permission_classes = [AllowAny]
+    throttle_scope = "auth_register"
 
     def post(self, request):
         serializer = RegisterRequestSerializer(data=request.data)
@@ -29,6 +30,7 @@ class RegisterView(APIView):
 
 class LoginView(APIView):
     permission_classes = [AllowAny]
+    throttle_scope = "auth_login"
 
     def post(self, request):
         serializer = LoginRequestSerializer(data=request.data)
@@ -42,6 +44,7 @@ class LoginView(APIView):
 
 class RequestOTPView(APIView):
     permission_classes = [AllowAny]
+    throttle_scope = "otp_request"
 
     def post(self, request):
         serializer = RequestOTPRequestSerializer(data=request.data)
@@ -54,6 +57,7 @@ class RequestOTPView(APIView):
 
 class VerifyOTPView(APIView):
     permission_classes = [AllowAny]
+    throttle_scope = "otp_verify"
 
     def post(self, request):
         serializer = VerifyOTPRequestSerializer(data=request.data)

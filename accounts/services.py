@@ -79,10 +79,18 @@ def authenticate_user(identifier: str, password: str) -> Dict[str, Any]:
     """
     Authenticates a user via either username or email and password.
     Returns access, refresh tokens, and user profile data.
+    Mitigates user enumeration timing attacks by computing a dummy password hash
+    when the user identifier is not found.
     """
     user = get_user_by_identifier(identifier)
 
-    if not user or not user.check_password(password):
+    if user is None:
+        # Mitigate timing-based user enumeration:
+        # Compute password hash so response time is indistinguishable from an invalid password.
+        User().set_password(password)
+        raise AuthenticationFailedError("Invalid username/email or password.")
+
+    if not user.check_password(password):
         raise AuthenticationFailedError("Invalid username/email or password.")
 
     if not user.is_active:

@@ -2,10 +2,13 @@ from datetime import timedelta
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core import mail
+from django.core.cache import cache
+from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import EmailOTP
 
@@ -285,3 +288,63 @@ class ProtectedMeEndpointTests(APITestCase):
         self.assertTrue(response.data["success"])
         self.assertEqual(response.data["data"]["username"], "voyager")
         self.assertEqual(response.data["data"]["email"], "voyager@example.com")
+
+
+class TokenRefreshAndBlacklistTests(APITestCase):
+    def setUp(self):
+        self.refresh_url = reverse('token-refresh')
+        self.user = User.objects.create_user(
+            username="refresh_user",
+            email="refresh@example.com",
+            password="StrongPassword123!"
+        )
+
+    def test_token_refresh_rotates_and_blacklists_old_token(self):
+        refresh = RefreshToken.for_user(self.user)
+        old_refresh_str = str(refresh)
+
+        # 1. First rotation succeeds and provides new tokens
+        response = self.client.post(self.refresh_url, {"refresh": old_refresh_str}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("access", response.data)
+        self.assertIn("refresh", response.data)
+        new_refresh_str = response.data["refresh"]
+        self.assertNotEqual(old_refresh_str, new_refresh_str)
+
+        # 2. Replay attack: Reusing the old rotated refresh token must fail with 401
+        replay_response = self.client.post(self.refresh_url, {"refresh": old_refresh_str}, format='json')
+        self.assertEqual(replay_response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(replay_response.data["error"]["code"], "AUTHENTICATION_FAILED")
+
+
+class SecurityRateLimitTests(APITestCase):
+    def test_login_scoped_rate_limit_throttling(self):
+        from rest_framework.settings import api_settings
+        from django.conf import settings
+
+        orig_rate = settings.REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']['auth_login']
+        try:
+            settings.REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']['auth_login'] = '2/minute'
+            api_settings.reload()
+            cache.clear()
+
+            login_url = reverse('auth-login')
+            payload = {"identifier": "nobody@example.com", "password": "WrongPassword123!"}
+
+            # First 2 requests pass through to authentication check (401)
+            r1 = self.client.post(login_url, payload, format='json')
+            self.assertEqual(r1.status_code, status.HTTP_401_UNAUTHORIZED)
+
+            r2 = self.client.post(login_url, payload, format='json')
+            self.assertEqual(r2.status_code, status.HTTP_401_UNAUTHORIZED)
+
+            # 3rd request should be throttled (429)
+            r3 = self.client.post(login_url, payload, format='json')
+            self.assertEqual(r3.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+            self.assertFalse(r3.data["success"])
+            self.assertEqual(r3.data["error"]["code"], "RATE_LIMIT_EXCEEDED")
+            self.assertTrue(r3.has_header("Retry-After"))
+        finally:
+            settings.REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']['auth_login'] = orig_rate
+            api_settings.reload()
+            cache.clear()

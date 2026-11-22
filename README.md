@@ -6,7 +6,7 @@
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-336791?style=flat&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Groq](https://img.shields.io/badge/Groq_LPU-openai%2Fgpt--oss-F05A28?style=flat)](https://groq.com/)
 [![Gemini](https://img.shields.io/badge/Google_Gemini-3.8--flash-4285F4?style=flat&logo=google&logoColor=white)](https://ai.google.dev/)
-[![Tests](https://img.shields.io/badge/Tests-50%20Passing%20(100%25)-brightgreen?style=flat)]()
+[![Tests](https://img.shields.io/badge/Tests-53%20Passing%20(100%25)-brightgreen?style=flat)]()
 
 Waypoint Backend is a high-performance, modular, zero-spaghetti backend service built with **Django 6.1**, **Django REST Framework (DRF)**, and **PostgreSQL**. It powers the Waypoint AI travel planner with search-grounded day-by-day itineraries, manual booking links, destination photography, hybrid authentication, and automated email roadmaps.
 
@@ -39,10 +39,13 @@ The backend strictly enforces the **Thin Views, Fat Services, Dedicated Selector
 3. **Manual Booking Links & Full Route Flights:**
    - Mandatory origin-to-destination flight routing with full multi-leg and 2-ticket connection support.
    - Direct search query links for Google Flights (searching the complete origin-to-destination route), Google Hotels, and Google Maps (for activities and restaurants).
-4. **Hybrid Authentication:**
-   - Classical username/email + password registration and login.
-   - Passwordless 6-digit cryptographic Email OTP (auto-provisions new users, 10-minute expiry, 5-attempt rate-limit lockout).
-   - SimpleJWT authentication (1-day access tokens, 7-day refresh tokens).
+4. **Hybrid Authentication & Security:**
+   - Classical username/email + password registration and login with constant-time password check (mitigating enumeration timing attacks).
+   - Passwordless 6-digit cryptographic Email OTP (auto-provisions new users, 10-minute expiry, atomic 5-attempt rate-limit lockout).
+   - SimpleJWT authentication (60-minute access tokens, 7-day refresh tokens with rotation and token blacklisting to prevent replay attacks).
+   - DRF rate limiting across all public endpoints (`auth_login: 30/min`, `auth_register: 30/min`, `otp_request: 30/min`, `trip_generate: 60/hr`, `email_roadmap: 30/hr`).
+   - AI prompt injection isolation: Untrusted user input enclosed in `<traveler_notes>` XML boundaries with tag escape neutralization.
+   - Hardened production settings (`config/settings/production.py`) enforcing SSL redirection, HSTS (1 year), strict frame denial, and secure cookies.
 5. **Roadmap Email Delivery:**
    - Plain-text formatted itinerary summaries with itemized budget breakdowns and manual booking links dispatched via Gmail SMTP (`smtp.gmail.com:587` with TLS).
 
