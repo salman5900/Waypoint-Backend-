@@ -43,8 +43,14 @@ class RestaurantPick(BaseModel):
 class DayPlan(BaseModel):
     day: int = Field(..., description="Day number (1, 2, 3...)")
     theme: str = Field(..., description="Theme or focus of the day, e.g. Historic Heart & Shrines")
-    activities: List[ActivityItem] = Field(default_factory=list, description="Ordered schedule of activities")
-    restaurantPicks: List[RestaurantPick] = Field(default_factory=list, description="Recommended dining options for the day (2-3 distinct spots per day)")
+    activities: List[ActivityItem] = Field(
+        default_factory=list,
+        description="Full-day ordered schedule of 4-5 distinct activities/places covering morning, midday, afternoon, and evening"
+    )
+    restaurantPicks: List[RestaurantPick] = Field(
+        default_factory=list,
+        description="Recommended dining options covering all daily meals (at least 3 distinct spots per day: breakfast/cafe, lunch, and dinner)"
+    )
 
 
 class BudgetBreakdown(BaseModel):

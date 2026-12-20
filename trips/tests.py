@@ -39,7 +39,16 @@ def get_mock_itinerary_schema(num_days: int = 3) -> TripItinerarySchema:
                         imageUrl="https://images.unsplash.com/photo-1503899036084-c55cdd92da26?auto=format&fit=crop&w=800&q=80",
                     ),
                     ActivityItem(
-                        time="02:00 PM",
+                        time="11:30 AM",
+                        title=f"Local Market & Museum {d}",
+                        category="experience",
+                        description=f"Midday artisan market and exhibit stroll on day {d}.",
+                        estimatedCost=300.0,
+                        mapOrBookingUrl="https://www.google.com/maps/search/?api=1&query=Tokyo+Market",
+                        imageUrl="https://images.unsplash.com/photo-1536098561742-ca998e48cbcc?auto=format&fit=crop&w=800&q=80",
+                    ),
+                    ActivityItem(
+                        time="02:30 PM",
                         title=f"Afternoon Scenic Walk {d}",
                         category="experience",
                         description=f"Afternoon scenic garden and neighborhood stroll on day {d}.",
@@ -47,8 +56,25 @@ def get_mock_itinerary_schema(num_days: int = 3) -> TripItinerarySchema:
                         mapOrBookingUrl="https://www.google.com/maps/search/?api=1&query=Tokyo+Park",
                         imageUrl="https://images.unsplash.com/photo-1542051841857-5f90071e7989?auto=format&fit=crop&w=800&q=80",
                     ),
+                    ActivityItem(
+                        time="06:00 PM",
+                        title=f"Evening Skyline Observatory {d}",
+                        category="sightseeing",
+                        description=f"Sunset city views and evening neighborhood walk on day {d}.",
+                        estimatedCost=800.0,
+                        mapOrBookingUrl="https://www.google.com/maps/search/?api=1&query=Tokyo+Observatory",
+                        imageUrl="https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=800&q=80",
+                    ),
                 ],
                 restaurantPicks=[
+                    RestaurantPick(
+                        name=f"Morning Bakery & Cafe {d}",
+                        cuisine="Cafe & Bakery",
+                        priceRange="$",
+                        signatureDish="Matcha Latte & Shokupan Toast",
+                        mapUrl="https://www.google.com/maps/search/?api=1&query=Tokyo+Cafe",
+                        imageUrl="https://images.unsplash.com/photo-1509042239860-f550ce710b93?auto=format&fit=crop&w=800&q=80",
+                    ),
                     RestaurantPick(
                         name=f"Authentic Lunch Spot {d}",
                         cuisine="Japanese Ramen",
@@ -207,17 +233,28 @@ class AIProviderOrchestrationTests(APITestCase):
         with self.assertRaises(ValueError):
             services.validate_itinerary_structure(valid, expected_days=4)
 
-        # Fewer than 2 activities
-        invalid_act = get_mock_itinerary_schema(2)
-        invalid_act.days[0].activities = invalid_act.days[0].activities[:1]
+        # Fewer than MIN_ACTIVITIES_PER_DAY (e.g. only 2 or 3 activities)
+        invalid_act_two = get_mock_itinerary_schema(2)
+        invalid_act_two.days[0].activities = invalid_act_two.days[0].activities[:2]
         with self.assertRaises(ValueError):
-            services.validate_itinerary_structure(invalid_act, expected_days=2)
+            services.validate_itinerary_structure(invalid_act_two, expected_days=2)
 
-        # Missing restaurant pick
+        invalid_act_three = get_mock_itinerary_schema(2)
+        invalid_act_three.days[0].activities = invalid_act_three.days[0].activities[:3]
+        with self.assertRaises(ValueError):
+            services.validate_itinerary_structure(invalid_act_three, expected_days=2)
+
+        # Fewer than MIN_RESTAURANTS_PER_DAY (missing meals)
         invalid_rest = get_mock_itinerary_schema(2)
-        invalid_rest.days[0].restaurantPicks = []
+        invalid_rest.days[0].restaurantPicks = invalid_rest.days[0].restaurantPicks[:2]
         with self.assertRaises(ValueError):
             services.validate_itinerary_structure(invalid_rest, expected_days=2)
+
+        # Empty restaurant picks
+        empty_rest = get_mock_itinerary_schema(2)
+        empty_rest.days[0].restaurantPicks = []
+        with self.assertRaises(ValueError):
+            services.validate_itinerary_structure(empty_rest, expected_days=2)
 
     @patch('groq.resources.chat.completions.Completions.create')
     def test_generate_with_groq_direct_call(self, mock_create):
@@ -271,6 +308,9 @@ class AIProviderOrchestrationTests(APITestCase):
         self.assertIn("Multi-Leg & 2-Ticket Connection Support", prompt)
         self.assertIn("flights+from+Kannur+(CNN)+to+Paris+(CDG)", prompt)
         self.assertIn("3 to 5 distinct, high-resolution landscape photo URLs", prompt)
+        self.assertIn(f"At least {services.MIN_ACTIVITIES_PER_DAY} distinct activities/places per day", prompt)
+        self.assertIn(f"At least {services.MIN_RESTAURANTS_PER_DAY} authentic restaurant picks per day", prompt)
+        self.assertIn("Breakfast/Cafe, Lunch, and Dinner", prompt)
 
     def test_build_prompt_prompt_injection_isolation(self):
         malicious_input = (
