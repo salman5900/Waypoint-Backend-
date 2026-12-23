@@ -176,7 +176,11 @@ else:
     EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 
 # AI Provider Configuration
-AI_PROVIDER = os.getenv('AI_PROVIDER', 'groq').strip().lower()
+AI_PROVIDER = os.getenv('AI_PROVIDER', 'openrouter').strip().lower()
+
+# OpenRouter Configuration (OpenAI-compatible open-source model gateway)
+OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '').strip()
+OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'nvidia/nemotron-3.5-lightning:free').strip()
 
 # Groq Configuration
 GROQ_API_KEY = os.getenv('GROQ_API_KEY', '').strip()

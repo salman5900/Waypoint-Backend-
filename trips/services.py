@@ -4,6 +4,7 @@ from typing import Dict, Any, Optional
 
 from django.conf import settings
 from django.core.mail import send_mail
+import httpx
 from groq import Groq
 from google import genai
 from google.genai import types
@@ -26,6 +27,10 @@ logger = logging.getLogger(__name__)
 # 3+ restaurant picks cover breakfast/cafe, lunch, and dinner.
 MIN_ACTIVITIES_PER_DAY = 4
 MIN_RESTAURANTS_PER_DAY = 3
+
+# Groq's 8,192 output token limit comfortably fits up to 7 full days.
+# Trips longer than 7 days automatically route to Gemini first.
+GROQ_MAX_DAYS = 7
 
 
 def deduplicate_urls(urls: list[str]) -> list[str]:
@@ -315,21 +320,11 @@ def validate_itinerary_structure(itinerary: TripItinerarySchema, expected_days: 
                 )
 
 
-def _generate_with_groq(prompt: str) -> TripItinerarySchema:
-    """
-    Primary AI generation provider using Groq LPU inference.
-    Enforces pure structured JSON according to TripItinerarySchema.model_json_schema().
-    Includes max_tokens=8192 and temperature=0.4 to prevent early multi-day truncation.
-    """
-    api_key = getattr(settings, 'GROQ_API_KEY', '').strip()
-    if not api_key:
-        raise AIServiceError("GROQ_API_KEY is not configured in environment settings.")
-
-    client = Groq(api_key=api_key)
+def _build_openai_compat_json_system_instruction() -> str:
+    """Shared strict-JSON system prompt for OpenAI-compatible providers (OpenRouter & Groq)."""
     schema_dict = TripItinerarySchema.model_json_schema()
     schema_json = json.dumps(schema_dict, indent=2)
-
-    groq_system_instruction = (
+    return (
         f"{build_system_instruction()}\n\n"
         "CRITICAL JSON FORMATTING REQUIREMENT:\n"
         "You must return ONLY a single JSON object strictly matching this schema definition:\n"
@@ -346,6 +341,92 @@ def _generate_with_groq(prompt: str) -> TripItinerarySchema:
         "All activity and restaurant URLs must be direct Google Maps search links.\n"
         "Do NOT wrap output in markdown code blocks. Output raw valid JSON only."
     )
+
+
+def _generate_with_openrouter(prompt: str) -> TripItinerarySchema:
+    """
+    Open-source model gateway provider via OpenRouter (OpenAI-compatible REST API).
+    Rotates across active ':free' open-weight models if one hits rate limits or errors.
+    """
+    api_key = getattr(settings, 'OPENROUTER_API_KEY', '').strip()
+    if not api_key:
+        raise AIServiceError("OPENROUTER_API_KEY is not configured in environment settings.")
+
+    system_instruction = _build_openai_compat_json_system_instruction()
+    primary_model = getattr(settings, 'OPENROUTER_MODEL', 'nvidia/nemotron-3.5-lightning:free').strip() or 'nvidia/nemotron-3.5-lightning:free'
+    candidate_models = [primary_model]
+    for fallback in [
+        'google/gemma-4-31b-it:free',
+        'google/gemma-4-26b-a4b-it:free',
+        'z-ai/glm-5.3:free',
+    ]:
+        if fallback not in candidate_models:
+            candidate_models.append(fallback)
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://waypoint.local",
+        "X-Title": "Waypoint Travel Planner",
+    }
+
+    last_error = None
+    for model_name in candidate_models:
+        try:
+            logger.info("Attempting OpenRouter itinerary generation with model '%s'...", model_name)
+            payload = {
+                "model": model_name,
+                "messages": [
+                    {"role": "system", "content": system_instruction},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.4,
+                "max_tokens": 8192,
+                "response_format": {"type": "json_object"},
+            }
+            resp = httpx.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=90.0,
+            )
+            # Some free models reject response_format; retry once without it.
+            if resp.status_code == 400 and "response_format" in resp.text.lower():
+                payload.pop("response_format", None)
+                resp = httpx.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers=headers,
+                    json=payload,
+                    timeout=90.0,
+                )
+            resp.raise_for_status()
+            body = resp.json()
+            content = body["choices"][0]["message"]["content"]
+            raw_text = clean_json_text(content)
+            itinerary = TripItinerarySchema.model_validate_json(raw_text)
+            return post_process_itinerary(itinerary)
+        except Exception as err:
+            logger.warning("OpenRouter generation with model '%s' encountered: %s", model_name, err)
+            last_error = err
+            continue
+
+    error_msg = f"Failed to generate travel itinerary with OpenRouter: {last_error}"
+    logger.error(error_msg)
+    raise AIServiceError(error_msg)
+
+
+def _generate_with_groq(prompt: str) -> TripItinerarySchema:
+    """
+    Secondary open-source AI generation provider using Groq LPU inference.
+    Enforces pure structured JSON according to TripItinerarySchema.model_json_schema().
+    Includes max_tokens=8192 and temperature=0.4 to prevent early multi-day truncation.
+    """
+    api_key = getattr(settings, 'GROQ_API_KEY', '').strip()
+    if not api_key:
+        raise AIServiceError("GROQ_API_KEY is not configured in environment settings.")
+
+    client = Groq(api_key=api_key)
+    groq_system_instruction = _build_openai_compat_json_system_instruction()
 
     primary_model = getattr(settings, 'GROQ_MODEL', 'llama-3.3-70b-versatile').strip() or 'llama-3.3-70b-versatile'
     candidate_models = [primary_model]
@@ -467,11 +548,16 @@ def _generate_with_provider(
     expected_days: Optional[int] = None,
 ) -> TripItinerarySchema:
     """
-    Executes itinerary generation for a single provider ('groq' or 'gemini').
+    Executes itinerary generation for a single provider ('openrouter', 'groq', or 'gemini').
     If expected_days is specified and completeness validation fails (e.g. day count mismatch),
     automatically retries once with an explicit correction prompt before raising ValueError.
     """
-    gen_func = _generate_with_groq if provider_name == 'groq' else _generate_with_gemini
+    provider_map = {
+        'openrouter': _generate_with_openrouter,
+        'groq': _generate_with_groq,
+        'gemini': _generate_with_gemini,
+    }
+    gen_func = provider_map.get(provider_name, _generate_with_gemini)
     itinerary = gen_func(prompt)
     if expected_days is not None:
         try:
@@ -488,14 +574,36 @@ def _generate_with_provider(
     return itinerary
 
 
+def _select_provider_order(expected_days: Optional[int] = None) -> tuple[str, str]:
+    """
+    Chooses (primary_provider, secondary_provider) based on trip length and config:
+    - Trips > GROQ_MAX_DAYS (7 days) route directly to Gemini first (larger output budget
+      + search grounding), with the configured non-Gemini provider as fallback.
+    - Trips <= 7 days use the configured AI_PROVIDER (default 'openrouter') first, with
+      Gemini as fallback (or OpenRouter if Gemini is configured as primary).
+    """
+    configured_primary = getattr(settings, 'AI_PROVIDER', 'openrouter').strip().lower()
+    fallback_for_long = configured_primary if configured_primary != 'gemini' else 'openrouter'
+    if expected_days is not None and expected_days > GROQ_MAX_DAYS:
+        return 'gemini', fallback_for_long
+    secondary = 'gemini' if configured_primary != 'gemini' else 'openrouter'
+    return configured_primary, secondary
+
+
 def _dispatch_ai_generation(prompt: str, expected_days: Optional[int] = None) -> TripItinerarySchema:
     """
-    Dispatches generation to configured primary provider with automatic single-retry on day count mismatch.
-    If the primary provider fails (via exception or incomplete day count after retry), falls back
-    to the secondary provider (which also gets a single retry) before raising AIServiceError.
+    Dispatches generation to the task-appropriate primary provider with automatic
+    single-retry on day count mismatch. If the primary provider fails (via exception
+    or incomplete day count after retry), falls back to the secondary provider (which
+    also gets a single retry) before raising AIServiceError.
     """
-    primary_provider = getattr(settings, 'AI_PROVIDER', 'groq').strip().lower()
-    secondary_provider = 'gemini' if primary_provider == 'groq' else 'groq'
+    primary_provider, secondary_provider = _select_provider_order(expected_days)
+    if expected_days is not None and expected_days > GROQ_MAX_DAYS:
+        logger.info(
+            "Trip duration (%d days) exceeds short-trip threshold (%d days); routing primary generation to Gemini.",
+            expected_days,
+            GROQ_MAX_DAYS,
+        )
 
     primary_error = None
     try:

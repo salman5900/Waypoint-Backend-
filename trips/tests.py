@@ -151,6 +151,46 @@ class HealthCheckTests(APITestCase):
 class AIProviderOrchestrationTests(APITestCase):
     """Unit tests for Groq primary, Gemini fallback, and day count completeness validation."""
 
+    @patch('trips.services._generate_with_gemini')
+    @patch('trips.services._generate_with_openrouter')
+    def test_orchestrator_prefers_openrouter_when_configured(self, mock_openrouter, mock_gemini):
+        mock_openrouter.return_value = get_mock_itinerary_schema(3)
+        with self.settings(AI_PROVIDER='openrouter'):
+            result = services.generate_trip_itinerary("test prompt", expected_days=3)
+            self.assertEqual(len(result.days), 3)
+            mock_openrouter.assert_called_once_with("test prompt")
+            mock_gemini.assert_not_called()
+
+    @patch('trips.services._generate_with_gemini')
+    @patch('trips.services._generate_with_openrouter')
+    def test_orchestrator_falls_back_to_gemini_when_openrouter_fails(self, mock_openrouter, mock_gemini):
+        mock_openrouter.side_effect = Exception("OpenRouter rate limit")
+        mock_gemini.return_value = get_mock_itinerary_schema(3)
+
+        with self.settings(AI_PROVIDER='openrouter'):
+            result = services.generate_trip_itinerary("test prompt", expected_days=3)
+            self.assertEqual(len(result.days), 3)
+            mock_openrouter.assert_called_once()
+            mock_gemini.assert_called_once_with("test prompt")
+
+    @patch('trips.services.httpx.post')
+    def test_generate_with_openrouter_direct_call(self, mock_post):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "choices": [
+                {"message": {"content": get_mock_itinerary_schema(3).model_dump_json()}}
+            ]
+        }
+        mock_resp.raise_for_status.return_value = None
+        mock_post.return_value = mock_resp
+
+        with self.settings(OPENROUTER_API_KEY='sk-or-test-key', OPENROUTER_MODEL='google/gemma-4-31b-it:free'):
+            result = services._generate_with_openrouter("test prompt")
+            self.assertEqual(result.tripTitle, "Tokyo Exploration: Neon & Tradition")
+            self.assertEqual(len(result.days), 3)
+            mock_post.assert_called_once()
+
     @patch('trips.services._generate_with_groq')
     def test_orchestrator_prefers_groq_when_configured(self, mock_groq):
         mock_groq.return_value = get_mock_itinerary_schema(3)
@@ -186,19 +226,42 @@ class AIProviderOrchestrationTests(APITestCase):
     @patch('trips.services._generate_with_gemini')
     @patch('trips.services._generate_with_groq')
     def test_orchestrator_falls_back_to_gemini_when_groq_returns_incomplete_days(self, mock_groq, mock_gemini):
-        # Primary Groq returns truncated 7 days on both initial and retry
-        mock_groq.return_value = get_mock_itinerary_schema(7)
-        # Secondary Gemini returns full 10 days
-        mock_gemini.return_value = get_mock_itinerary_schema(10)
+        # For trips <= 7 days, Groq runs first. Return truncated 4 days on both initial and retry.
+        mock_groq.return_value = get_mock_itinerary_schema(4)
+        # Secondary Gemini returns full 7 days.
+        mock_gemini.return_value = get_mock_itinerary_schema(7)
 
         with self.settings(AI_PROVIDER='groq'):
-            result = services.generate_trip_itinerary("prompt for 10 days", expected_days=10)
+            result = services.generate_trip_itinerary("prompt for 7 days", expected_days=7)
             self.assertEqual(result.tripTitle, "Tokyo Exploration: Neon & Tradition")
-            self.assertEqual(len(result.days), 10)
+            self.assertEqual(len(result.days), 7)
             # Groq attempted twice (initial + 1 retry) before fallback
             self.assertEqual(mock_groq.call_count, 2)
             # Gemini called as fallback and succeeded
             mock_gemini.assert_called_once()
+
+    @patch('trips.services._generate_with_gemini')
+    @patch('trips.services._generate_with_groq')
+    def test_orchestrator_routes_trips_over_7_days_directly_to_gemini(self, mock_groq, mock_gemini):
+        mock_gemini.return_value = get_mock_itinerary_schema(8)
+
+        with self.settings(AI_PROVIDER='groq'):
+            result = services.generate_trip_itinerary("prompt for 8 days", expected_days=8)
+            self.assertEqual(len(result.days), 8)
+            mock_gemini.assert_called_once_with("prompt for 8 days")
+            mock_groq.assert_not_called()
+
+    @patch('trips.services._generate_with_gemini')
+    @patch('trips.services._generate_with_groq')
+    def test_orchestrator_falls_back_to_groq_when_gemini_fails_on_long_trip(self, mock_groq, mock_gemini):
+        mock_gemini.side_effect = Exception("Gemini unavailable")
+        mock_groq.return_value = get_mock_itinerary_schema(10)
+
+        with self.settings(AI_PROVIDER='groq'):
+            result = services.generate_trip_itinerary("prompt for 10 days", expected_days=10)
+            self.assertEqual(len(result.days), 10)
+            mock_gemini.assert_called_once()
+            mock_groq.assert_called_once()
 
     @patch('trips.services._dispatch_ai_generation')
     def test_day_count_validation_triggers_automatic_retry(self, mock_dispatch):
