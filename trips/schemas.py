@@ -1,13 +1,24 @@
-from typing import List
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
+
+
+class HeroGalleryItem(BaseModel):
+    url: str = Field(..., description="High-resolution landscape photo URL (>= 1200px wide, no watermarks)")
+    label: str = Field(..., description="Short place label, e.g. Kerala, India or Taipei, Taiwan")
+    title: str = Field(..., description="Descriptive title of the landmark or scene")
+    type: Literal["origin", "destination"] = Field(..., description="Whether this photo represents the origin or destination")
 
 
 class FlightOption(BaseModel):
     airline: str = Field(..., description="Airline name or primary operating carrier")
-    route: str = Field(..., description="Departure airport to destination airport code or route")
+    route: str = Field(..., description="Full route using valid 3-letter IATA airport codes, e.g. COK → DXB → TPE")
+    originCode: str = Field(default="", description="Valid 3-letter IATA departure airport code, e.g. COK")
+    destinationCode: str = Field(default="", description="Valid 3-letter IATA arrival airport code, e.g. TPE")
+    originCity: str = Field(default="", description="Departure airport city name, e.g. Kochi")
+    destinationCity: str = Field(default="", description="Arrival airport city name, e.g. Taipei")
     estimatedPrice: float = Field(..., description="Estimated cost per traveler in the specified currency")
     duration: str = Field(..., description="Flight duration, e.g. 9h 45m")
-    stops: str = Field(..., description="Number of stops, e.g. Nonstop, 1 stop")
+    stops: str = Field(..., description="Number of stops, e.g. Nonstop, 1 Stop via DXB")
     bookingSearchUrl: str = Field(..., description="Direct search link on Google Flights or Skyscanner")
     tip: str = Field(..., description="Actionable booking recommendation or best day to fly")
 
@@ -28,7 +39,14 @@ class ActivityItem(BaseModel):
     description: str = Field(..., description="Concise description and insider tips")
     estimatedCost: float = Field(..., description="Estimated entry fee or ticket cost per person")
     mapOrBookingUrl: str = Field(..., description="Direct Google Maps or official ticket booking link")
-    imageUrl: str = Field(default="", description="High-resolution landscape photo URL matching this specific landmark or activity")
+    imageUrl: str = Field(default="", description="Unique high-resolution landscape photo URL matching this specific landmark or activity")
+    imageAlt: str = Field(default="", description="Descriptive alt text for the activity photo")
+    lat: Optional[float] = Field(default=None, description="Latitude of the activity in decimal degrees within the destination metro area")
+    lng: Optional[float] = Field(default=None, description="Longitude of the activity in decimal degrees within the destination metro area")
+    address: str = Field(default="", description="Street address or neighborhood location")
+    distanceFromPrevKm: Optional[float] = Field(default=None, description="Estimated travel distance from previous stop in kilometers")
+    durationFromPrevMin: Optional[int] = Field(default=None, description="Estimated travel duration from previous stop in minutes")
+    travelModeFromPrev: Optional[str] = Field(default=None, description="Travel mode from previous stop: walking, transit, or driving")
 
 
 class RestaurantPick(BaseModel):
@@ -36,13 +54,19 @@ class RestaurantPick(BaseModel):
     cuisine: str = Field(..., description="Cuisine type or culinary style")
     priceRange: str = Field(..., description="Price level indicator, e.g. $, $$, $$$")
     signatureDish: str = Field(..., description="Must-try local dish or specialty")
+    rating: Optional[float] = Field(default=None, description="Guest rating out of 5, e.g. 4.6")
     mapUrl: str = Field(..., description="Google Maps search link for easy navigation")
-    imageUrl: str = Field(default="", description="High-resolution photo URL matching the restaurant's cuisine, signature dish, or dining ambiance")
+    imageUrl: str = Field(default="", description="Unique high-resolution photo URL matching the restaurant's cuisine, signature dish, or dining ambiance")
+    imageAlt: str = Field(default="", description="Descriptive alt text for the restaurant photo")
+    lat: Optional[float] = Field(default=None, description="Latitude of the restaurant in decimal degrees within the destination metro area")
+    lng: Optional[float] = Field(default=None, description="Longitude of the restaurant in decimal degrees within the destination metro area")
 
 
 class DayPlan(BaseModel):
     day: int = Field(..., description="Day number (1, 2, 3...)")
     theme: str = Field(..., description="Theme or focus of the day, e.g. Historic Heart & Shrines")
+    totalDistanceKm: float = Field(default=0.0, description="Total estimated travel distance across the day's stops in kilometers")
+    estimatedTravelMinutes: int = Field(default=0, description="Total estimated transit/travel time across the day's stops in minutes")
     activities: List[ActivityItem] = Field(
         default_factory=list,
         description="Full-day ordered schedule of 4-5 distinct activities/places covering morning, midday, afternoon, and evening"
@@ -65,12 +89,17 @@ class BudgetBreakdown(BaseModel):
 class TripItinerarySchema(BaseModel):
     tripTitle: str = Field(..., description="Catchy descriptive title for the journey")
     summary: str = Field(..., description="High-level overview of the travel itinerary")
+    heroImage: str = Field(default="", description="Primary high-resolution landscape destination photo URL (backward compatibility)")
     heroImages: List[str] = Field(
         default_factory=list,
         description="3 to 5 distinct, high-resolution landscape photo URLs matching the destination city and iconic landmarks (never repeat identical URLs)"
     )
+    heroGallery: List[HeroGalleryItem] = Field(
+        default_factory=list,
+        description="1-2 origin photos (type='origin') followed by 1-2 destination photos (type='destination')"
+    )
     budgetBreakdown: BudgetBreakdown = Field(..., description="Itemized budget allocation")
-    flightOptions: List[FlightOption] = Field(default_factory=list, description="Curated flight options with direct booking links")
+    flightOptions: List[FlightOption] = Field(default_factory=list, description="Curated flight options with valid IATA codes and direct booking links")
     hotelRecommendations: List[HotelRecommendation] = Field(default_factory=list, description="Curated hotel options with direct booking links")
     days: List[DayPlan] = Field(default_factory=list, description="Day-by-day itinerary roadmap")
 

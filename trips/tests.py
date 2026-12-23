@@ -617,3 +617,176 @@ class TripEmailRoadmapTests(APITestCase):
         response = self.client.post(url, {"email": "test@example.com"}, format='json')
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(response.data["error"]["code"], "TRIP_NOT_FOUND")
+
+
+class ItineraryEnrichmentTests(APITestCase):
+    """Tests for geocoding leg distances, heroGallery, media deduplication, and IATA fixes."""
+
+    def test_day_leg_distances_and_totals_computed_from_coords(self):
+        schema = get_mock_itinerary_schema(1)
+        day = schema.days[0]
+        # Taipei coordinates (National Palace Museum -> Taipei 101 -> Elephant Mountain -> Shilin)
+        coords = [
+            (25.1024, 121.5485),
+            (25.0339, 121.5645),
+            (25.0273, 121.5707),
+            (25.0882, 121.5241),
+        ]
+        for act, (lat, lng) in zip(day.activities, coords):
+            act.lat = lat
+            act.lng = lng
+
+        services.post_process_itinerary(schema, origin="Kerala, India", destination="Taiwan")
+
+        self.assertEqual(day.activities[0].distanceFromPrevKm, 0.0)
+        self.assertEqual(day.activities[0].durationFromPrevMin, 0)
+        self.assertIsNone(day.activities[0].travelModeFromPrev)
+
+        # Second leg (~7.8 km straight-line -> transit)
+        self.assertGreater(day.activities[1].distanceFromPrevKm, 5.0)
+        self.assertEqual(day.activities[1].travelModeFromPrev, "transit")
+        self.assertGreater(day.activities[1].durationFromPrevMin, 0)
+
+        # Third leg (~0.96 km straight-line -> walking)
+        self.assertEqual(day.activities[2].travelModeFromPrev, "walking")
+
+        expected_total_km = round(sum(a.distanceFromPrevKm for a in day.activities if a.distanceFromPrevKm), 1)
+        expected_total_min = sum(a.durationFromPrevMin for a in day.activities if a.durationFromPrevMin)
+        self.assertEqual(day.totalDistanceKm, expected_total_km)
+        self.assertEqual(day.estimatedTravelMinutes, expected_total_min)
+
+    def test_invalid_coordinates_cleared(self):
+        schema = get_mock_itinerary_schema(1)
+        schema.days[0].activities[0].lat = 0.0
+        schema.days[0].activities[0].lng = 0.0
+        schema.days[0].activities[1].lat = 999.0
+        schema.days[0].activities[1].lng = 121.5
+        schema.days[0].restaurantPicks[0].lat = -95.0
+        schema.days[0].restaurantPicks[0].lng = 121.5
+
+        services.post_process_itinerary(schema, origin="Kochi", destination="Taipei")
+
+        self.assertIsNone(schema.days[0].activities[0].lat)
+        self.assertIsNone(schema.days[0].activities[0].lng)
+        self.assertIsNone(schema.days[0].activities[1].lat)
+        self.assertIsNone(schema.days[0].restaurantPicks[0].lat)
+
+    def test_hero_gallery_deduplication_and_hero_image_sync(self):
+        from trips.schemas import HeroGalleryItem
+
+        schema = get_mock_itinerary_schema(1)
+        schema.heroImage = ""
+        schema.heroGallery = [
+            HeroGalleryItem(
+                url="https://images.unsplash.com/photo-kerala-1",
+                label="Kerala, India",
+                title="Alleppey Backwaters",
+                type="origin",
+            ),
+            HeroGalleryItem(
+                url="https://images.unsplash.com/photo-kerala-1",
+                label="Kerala, India",
+                title="Duplicate Kerala",
+                type="origin",
+            ),
+            HeroGalleryItem(
+                url="https://images.unsplash.com/photo-taiwan-1",
+                label="Taipei, Taiwan",
+                title="Taipei 101 Skyline",
+                type="destination",
+            ),
+            HeroGalleryItem(
+                url="https://images.unsplash.com/photo-cardboard-boxes",
+                label="Bad",
+                title="Moving Boxes",
+                type="destination",
+            ),
+        ]
+
+        services.post_process_itinerary(schema, origin="Kerala, India", destination="Taiwan")
+
+        self.assertEqual(len(schema.heroGallery), 2)
+        self.assertEqual(schema.heroGallery[0].type, "origin")
+        self.assertEqual(schema.heroGallery[1].type, "destination")
+        # heroImage must sync to the first destination photo for backward compatibility.
+        self.assertEqual(schema.heroImage, "https://images.unsplash.com/photo-taiwan-1")
+
+    def test_per_trip_image_deduplication_and_blocked_keywords(self):
+        schema = get_mock_itinerary_schema(1)
+        day = schema.days[0]
+        dup_url = "https://images.unsplash.com/photo-shared-stop"
+        day.activities[0].imageUrl = dup_url
+        day.activities[0].imageAlt = ""
+        day.activities[1].imageUrl = dup_url  # duplicate within trip
+        day.activities[2].imageUrl = "https://example.com/cardboard-boxes-checkin.jpg"  # blocked
+        day.restaurantPicks[0].imageUrl = dup_url  # duplicate across activity + restaurant
+        day.restaurantPicks[0].imageAlt = ""
+
+        services.post_process_itinerary(schema, origin="Kerala, India", destination="Taiwan")
+
+        self.assertEqual(day.activities[0].imageUrl, dup_url)
+        self.assertEqual(day.activities[1].imageUrl, "")
+        self.assertEqual(day.activities[2].imageUrl, "")
+        self.assertEqual(day.restaurantPicks[0].imageUrl, "")
+        self.assertIn("Taiwan", day.activities[0].imageAlt)
+        self.assertIn("Taiwan", day.restaurantPicks[0].imageAlt)
+
+    def test_image_search_query_templates(self):
+        from trips.enrichment import build_image_search_query
+
+        self.assertEqual(
+            build_image_search_query("Check-in & Refresh", destination="Taipei"),
+            "Taipei luxury boutique hotel lobby interior",
+        )
+        self.assertEqual(
+            build_image_search_query("Airport Transfer", destination="Taipei", category="transit"),
+            "Taipei scenic airport city drive",
+        )
+        self.assertEqual(
+            build_image_search_query("Modern Train Station", destination="Taipei", category="transit"),
+            "Taipei modern train station",
+        )
+        self.assertEqual(
+            build_image_search_query("Din Tai Fung", destination="Taipei", is_restaurant=True, cuisine="Dumplings"),
+            "Din Tai Fung Dumplings Taipei food",
+        )
+        self.assertEqual(
+            build_image_search_query("Taipei 101", destination="Taipei"),
+            "Taipei 101 Taipei landmark",
+        )
+
+    def test_iata_code_normalization_fixes_fake_codes(self):
+        schema = get_mock_itinerary_schema(1)
+        flight = schema.flightOptions[0]
+        flight.route = "KER → DXB → TAI"
+        flight.originCode = "KER"
+        flight.destinationCode = "TAI"
+        flight.originCity = ""
+        flight.destinationCity = ""
+
+        services.post_process_itinerary(schema, origin="Kerala, India", destination="Taiwan")
+
+        self.assertEqual(flight.originCode, "COK")
+        self.assertEqual(flight.destinationCode, "TPE")
+        self.assertEqual(flight.originCity, "Kochi")
+        self.assertEqual(flight.destinationCity, "Taipei")
+        self.assertEqual(flight.route, "COK → DXB → TPE")
+
+    def test_build_prompt_includes_iata_hero_gallery_and_coords(self):
+        prompt = services.build_prompt(
+            origin="Kerala, India",
+            destination="Taiwan",
+            days=4,
+            members=2,
+            budget=2000.0,
+            currency="USD",
+            travel_style="Balanced",
+            extra_notes="",
+        )
+        self.assertIn("originCode='COK'", prompt)
+        self.assertIn("destinationCode='TPE'", prompt)
+        self.assertIn("heroGallery", prompt)
+        self.assertIn("heroImage", prompt)
+        self.assertIn("'lat'", prompt)
+        self.assertIn("'lng'", prompt)
+        self.assertIn("UNIQUE 'imageUrl'", prompt)
